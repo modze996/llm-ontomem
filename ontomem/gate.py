@@ -77,20 +77,75 @@ class Gate:
             self.store.mark_pinned(fact_id)
             return PinResult("pinned", quarantined=self._enforce_pin(fact))
 
-        violation = violations[0]
+        message, kind, level, conflicting_id = self._explain_rejection(t, fact.scope, violations[0], others)
+        return PinResult("rejected", message, kind, level, conflicting_id)
+
+    def _explain_rejection(self, t: Triple, scope: str, violation, pins: list) -> tuple:
+        """(message, kind, explanation_level, conflicting_fact_id) for a triple rejected against `pins`."""
         if violation.kind == "conflicting_value":
-            conflicting = next(
-                (f for f in others if f.subject_id == fact.subject_id and f.predicate == fact.predicate), None
-            )
-            return PinResult(
-                "rejected", self._readable(violation.message, t), violation.kind, "exact",
-                conflicting.id if conflicting else None,
-            )
+            subject_id = self.store.find_entity(t.subject)
+            conflicting = next((f for f in pins if f.subject_id == subject_id and f.predicate == t.predicate), None)
+            return self._readable(violation.message, t), violation.kind, "exact", conflicting.id if conflicting else None
         if violation.kind == "inconsistent_ontology":
-            if self._check(t, fact.scope, facts=[]):
-                return PinResult("rejected", "violates ontology axioms", violation.kind, "axiom_only")
-            return PinResult("rejected", "conflicts with existing pins", violation.kind, "suspects")
-        return PinResult("rejected", self._readable(violation.message, t), violation.kind, "exact")
+            if self._check(t, scope, facts=[]):
+                return "violates ontology axioms", violation.kind, "axiom_only", None
+            return "conflicts with existing pins", violation.kind, "suspects", None
+        return self._readable(violation.message, t), violation.kind, "exact", None
+
+    def resolve(self, quarantine_id: int, action: str, candidate: str | None = None) -> Outcome:
+        """Resolve a pending quarantine item: discard, replace, merge (with `candidate`) or new."""
+        item = self.store.get_quarantine(quarantine_id)
+        if item is None:
+            raise ValueError(f"No pending quarantine item {quarantine_id}")
+        if action == "discard":
+            self.store.set_quarantine_status(quarantine_id, "discarded")
+            return Outcome("discarded")
+        if action == "replace":
+            return self._replace(item)
+        if action in ("merge", "new"):
+            t = self.triple_of(item)
+            ambiguous = self._ambiguous_name(t)
+            if item.kind != "possible_duplicate" or ambiguous is None:
+                raise ValueError(f"{action} needs a pending possible_duplicate")
+            name, similar = ambiguous
+            if action == "merge":
+                if candidate not in similar:
+                    raise ValueError(f"merge candidate must be one of {similar}")
+                self.store.add_alias(candidate, name)
+                outcome = self._write(t, item.scope)
+            else:
+                outcome = self._write(t, item.scope, accepted_new=frozenset({normalize(name)}))
+            self.store.set_quarantine_status(quarantine_id, "resolved")
+            return outcome
+        raise ValueError(f"Unknown action: {action}")
+
+    def duplicate_candidates(self, item) -> tuple[str, list[str]] | None:
+        """For a possible_duplicate item: (ambiguous name, known entities it may be), or None if not applicable."""
+        return self._ambiguous_name(self.triple_of(item)) if item.kind == "possible_duplicate" else None
+
+    @staticmethod
+    def triple_of(item) -> Triple:
+        data = json.loads(item.triple_json)
+        return Triple(data["subject"], data["predicate"], data["object"], data.get("evidence"))
+
+    def _replace(self, item) -> Outcome:
+        """The user declares the quarantined value the truth: it replaces the conflicting pin, in that pin's scope."""
+        old = self.store.get_fact(item.conflicting_fact_id) if item.conflicting_fact_id else None
+        if item.kind != "conflicting_value" or old is None or old.tier != "pinned":
+            raise ValueError("replace needs a conflict with a current pinned fact")
+        t = self.triple_of(item)
+        others = [f for f in self.store.pinned(None if old.scope == "global" else old.scope) if f.id != old.id]
+        violations = self._check(t, old.scope, facts=others)
+        if violations and violations[0].kind != "unknown_predicate":
+            message, kind, level, conflicting_id = self._explain_rejection(t, old.scope, violations[0], others)
+            return Outcome("rejected", message=message, kind=kind, explanation_level=level,
+                           conflicting_fact_id=conflicting_id)
+        new_id = self._store(t, old.scope, "pinned")
+        self.store.supersede(old.id, new_id)
+        self.store.log_action("replace", new_id, old.scope)
+        self._enforce_pin(self.store.get_fact(new_id))
+        self.store.set_quarantine_status(item.id, "resolved")
+        return Outcome("replaced", new_id)
 
     def _enforce_pin(self, pin) -> list[int]:
         """Retire unpinned facts the new pin contradicts, each with a quarantine entry, so no current fact
@@ -123,12 +178,20 @@ class Gate:
     def remember(self, triples: list[Triple], scope: str = "global") -> list[Outcome]:
         return [self._write(t, scope) for t in triples]
 
-    def _write(self, t: Triple, scope: str) -> Outcome:
+    def _ambiguous_name(self, t: Triple, accepted_new: frozenset = frozenset()) -> tuple[str, list[str]] | None:
+        """The first entity name in `t` with no exact match but similar known names, as (name, candidates)."""
         for name in (t.subject, t.object) if t.predicate in self._object_properties else (t.subject,):
-            similar = None if self.store.find_entity(name) else self.store.similar_entities(name)
-            if similar:
-                message = f"'{name}' may be the same entity as {', '.join(repr(s) for s in similar)}"
-                return self._quarantine(t, scope, "possible_duplicate", message, "exact")
+            if normalize(name) in accepted_new or self.store.find_entity(name):
+                continue
+            if similar := self.store.similar_entities(name):
+                return name, similar
+        return None
+
+    def _write(self, t: Triple, scope: str, accepted_new: frozenset = frozenset()) -> Outcome:
+        if ambiguous := self._ambiguous_name(t, accepted_new):
+            name, similar = ambiguous
+            message = f"'{name}' may be the same entity as {', '.join(repr(s) for s in similar)}"
+            return self._quarantine(t, scope, "possible_duplicate", message, "exact")
         same = self._identical_fact(t, scope)
         if same is not None:
             return Outcome("unchanged", same.id)

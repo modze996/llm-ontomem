@@ -286,7 +286,7 @@ None at the moment.
 Implemented in `ontomem/` with tests in `tests/test_gate.py`, at two seams: `Gate.remember` and `Store.recall`.
 Run: `.venv/bin/python -m pytest` (needs Java for HermiT; ontocheck found via `ONTOCHECK_PATH`, default `../llm-ontocheck`).
 
-Covered: verified, superseded (unpinned conflict), quarantined (pinned conflict, cardinality conflict, axiom violation), open (unknown predicate), unchanged (identical rewrite), alias resolution (an alias binds like the entity's own name), `possible_duplicate` (partial name of a known entity), pin validation (`Gate.pin` rejects a pin that violates the axioms or contradicts an existing pin, including across scopes), scope isolation (two projects don't conflict, a project write is checked against global pins, a global write ignores project facts).
+Covered: verified, superseded (unpinned conflict), quarantined (pinned conflict, cardinality conflict, axiom violation), open (unknown predicate), unchanged (identical rewrite), alias resolution (an alias binds like the entity's own name), `possible_duplicate` (partial name of a known entity), pin validation (`Gate.pin` rejects a pin that violates the axioms or contradicts an existing pin, including across scopes), quarantine review (see below), scope isolation (two projects don't conflict, a project write is checked against global pins, a global write ignores project facts).
 
 Findings during implementation:
 - `AllDifferent` must be asserted **after** the candidate's new individuals are added, otherwise the new individual can be inferred equal to an existing one. The cardinality test fails with `verified` when the guard is removed (checked by mutation).
@@ -296,7 +296,7 @@ Findings during implementation:
 - `Gate.pin` is the public pin path (`Store.mark_pinned` is low-level). A pin is validated against the axioms and the pins it would bind alongside: a global pin against pins in every scope, a project pin against global plus its own project. A successful pin also retires every unpinned fact it contradicts (global pin: all scopes, project pin: its project) and adds a quarantine entry naming the pin, so no current fact contradicts a pin after any write or pin. Retired facts can be restored in review. Only facts sharing the pin's subject are re-checked, so cross-subject conflicts (inverse-functional, disjointness through another entity) still wait for a full `revalidate`.
 - Open facts do not supersede each other (decided). An unknown predicate may be multi-valued, so superseding would lose data. The Trust tiers table now says so.
 
-Not built yet: merge and new-entity resolution of `possible_duplicate` items (needs the review CLI; `Store.add_alias` is the merge primitive), `violated_axiom`, inverse-functional conflicts, neighborhood loading (currently loads all visible facts), CLI, MCP server.
+Not built yet: `revalidate`, `retire` / `unretire` / `purge`, `violated_axiom`, inverse-functional conflicts, neighborhood loading (currently loads all visible facts), MCP server (the review CLI exists).
 Cost: one HermiT run per triple (about 2 s), more on quarantine because of the axioms-only re-check.
 
 ### Benchmark and fuzz test
@@ -305,3 +305,16 @@ Cost: one HermiT run per triple (about 2 s), more on quarantine because of the a
 - Fuzz: `tests/test_invariant.py` runs seeded random sequences of writes, pins, injected conflicts and axiom violations across three scopes, and asserts after every step that pinned facts are unchanged and nothing current contradicts a pin. Defaults are 3 seeds x 12 steps (about a minute). Scale with `ONTOMEM_FUZZ_SEEDS` and `ONTOMEM_FUZZ_STEPS`. Checked by mutation: with validation off it fails at step 7.
 - First fuzz version (12 seeds x 20 steps) passed, yet a hand-built sequence broke the invariant: a project fact contradicting a later global pin. The generator never produced that sequence. A `diverge` action (same subject and predicate, other value, other scope, then pin) was added. With pin enforcement disabled it fails 4 of 6 seeds within 3-7 steps. With enforcement on, 8 seeds x 20 steps pass. Lesson: a passing fuzz run only means something once a mutation shows it can fail for that bug.
 - The invariant checker covers single-valued predicates only (`employer`, `primaryLanguage`, `hasLead`), not arbitrary axiom violations.
+
+### Review CLI (built)
+
+`python -m ontomem review [--home DIR] [--scope SCOPE]` walks the pending quarantine items one at a time
+(default home `~/.ontomem`, holding `mem.db` and `core.owl`, which is built if missing). It is a thin wrapper:
+
+- `Gate.resolve(quarantine_id, action, candidate=None)` does the work: `discard`, `replace`, `merge`, `new`. `Gate.duplicate_candidates(item)` lists merge candidates.
+- `run_review(gate, ask, say, scope=None)` is the interactive loop, with input and output injected so tests script the answers.
+- Actions offered per item: conflicts with a pinned fact get discard, replace, skip, quit. `possible_duplicate` gets discard, merge, new entity, skip, quit. Everything else (axiom violations, suspects) gets discard, skip, quit. Unavailable choices are refused with a message.
+- `replace` needs a typed `yes` that names the pin and its scope. The new fact becomes the pinned truth **in the old pin's scope** (decided), the old pin is superseded, contradicting unpinned facts are retired into quarantine, and the action is written to `audit_log`. It is re-validated against the remaining pins and axioms first, and refused (item stays pending) if it still conflicts.
+- `merge` adds an alias for the quarantined name to a listed candidate and re-runs the write. `new` re-runs it with that name accepted as a separate entity.
+- Closed stdin counts as quit, so a piped run can never loop forever.
+- Not built: `revalidate`, and the `audit_log` entries for retire and purge (those commands do not exist yet).

@@ -1,20 +1,6 @@
 """Behavior tests at two seams: Gate.remember and Store.recall (plus Store.pin as setup)."""
 
-import pytest
-
-from ontomem.gate import Gate, Triple
-from ontomem.ontology import build_core
-from ontomem.store import Store
-
-
-@pytest.fixture
-def store(tmp_path):
-    return Store(tmp_path / "mem.db")
-
-
-@pytest.fixture
-def gate(store, tmp_path):
-    return Gate(store, build_core(tmp_path / "core.owl"))
+from ontomem.gate import Triple
 
 
 def current(store, scope="global"):

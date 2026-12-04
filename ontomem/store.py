@@ -20,6 +20,13 @@ CREATE TABLE IF NOT EXISTS facts (
   superseded_by INTEGER,
   evidence TEXT
 );
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL DEFAULT (datetime('now')),
+  action TEXT NOT NULL,            -- retire | purge | replace. No fact content.
+  ref_id INTEGER,
+  scope TEXT
+);
 CREATE TABLE IF NOT EXISTS quarantine (
   id INTEGER PRIMARY KEY,
   triple_json TEXT NOT NULL,
@@ -59,6 +66,15 @@ class QuarantineItem:
     explanation_level: str
     conflicting_fact_id: int | None
     status: str
+
+
+@dataclass
+class AuditEntry:
+    id: int
+    ts: str
+    action: str
+    ref_id: int | None
+    scope: str | None
 
 
 def normalize(name: str) -> str:
@@ -191,3 +207,20 @@ class Store:
             )
             for r in rows
         ]
+
+    def get_quarantine(self, quarantine_id: int) -> QuarantineItem | None:
+        return next((i for i in self.quarantine("pending") if i.id == quarantine_id), None)
+
+    def set_quarantine_status(self, quarantine_id: int, status: str) -> None:
+        self.db.execute(
+            "UPDATE quarantine SET status = ?, resolved_at = datetime('now') WHERE id = ?", (status, quarantine_id)
+        )
+        self.db.commit()
+
+    def log_action(self, action: str, ref_id: int | None, scope: str | None) -> None:
+        self.db.execute("INSERT INTO audit_log (action, ref_id, scope) VALUES (?, ?, ?)", (action, ref_id, scope))
+        self.db.commit()
+
+    def audit_log(self) -> list[AuditEntry]:
+        rows = self.db.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
+        return [AuditEntry(r["id"], r["ts"], r["action"], r["ref_id"], r["scope"]) for r in rows]
