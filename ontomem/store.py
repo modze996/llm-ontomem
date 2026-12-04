@@ -54,6 +54,7 @@ class Fact:
     tier: str
     scope: str
     superseded_by: int | None = None
+    valid_to: str | None = None
 
 
 @dataclass
@@ -134,6 +135,7 @@ class Store:
                 object=r["object_name"] if r["object_is_entity"] else r["object"],
                 object_id=int(r["object"]) if r["object_is_entity"] else None,
                 tier=r["tier"], scope=r["scope"], superseded_by=r["superseded_by"],
+                valid_to=r["valid_to"],
             )
             for r in rows
         ]
@@ -224,3 +226,10 @@ class Store:
     def audit_log(self) -> list[AuditEntry]:
         rows = self.db.execute("SELECT * FROM audit_log ORDER BY id").fetchall()
         return [AuditEntry(r["id"], r["ts"], r["action"], r["ref_id"], r["scope"]) for r in rows]
+
+    def entity_labels(self) -> dict[int, list[str]]:
+        """Every entity's name plus its aliases, keyed by entity id."""
+        labels = {i: [n] for i, n in self.entities()}
+        for r in self.db.execute("SELECT entity_id, alias FROM aliases"):
+            labels[r["entity_id"]].append(r["alias"])
+        return labels

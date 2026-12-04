@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 
-from owlready2 import AllDifferent, DataProperty, ObjectProperty, Thing
+from owlready2 import AllDifferent, DataProperty, FunctionalProperty, ObjectProperty, Thing
 
 from ontomem.config import ensure_ontocheck_on_path
 from ontomem.store import Store, normalize
@@ -174,6 +174,22 @@ class Gate:
                 self.store.retire(f.id)
                 retired.append(f.id)
         return retired
+
+    def schema(self) -> dict:
+        """Classes and predicates of the core ontology, for callers that want to prefer known predicates."""
+        onto = OntologyReasoner(self.ontology_path, SCHEMA).onto
+
+        def describe(prop, kind: str) -> dict:
+            return {
+                "name": prop.name, "kind": kind,
+                "domain": sorted(c.name for c in prop.domain),
+                "range": sorted(getattr(c, "name", getattr(c, "__name__", str(c))) for c in prop.range),
+                "functional": issubclass(prop, FunctionalProperty),
+            }
+
+        predicates = [describe(p, "object") for p in onto.object_properties()]
+        predicates += [describe(p, "data") for p in onto.data_properties()]
+        return {"classes": sorted(c.name for c in onto.classes()), "predicates": sorted(predicates, key=lambda p: p["name"])}
 
     def remember(self, triples: list[Triple], scope: str = "global") -> list[Outcome]:
         return [self._write(t, scope) for t in triples]

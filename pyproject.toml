@@ -2,7 +2,7 @@
 name = "llm-ontomem"
 version = "0.0.1"
 requires-python = ">=3.11"
-dependencies = ["owlready2>=0.47"]
+dependencies = ["owlready2>=0.47", "mcp>=1.0.0,<2.0.0"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -115,7 +115,7 @@ Small on purpose.
 | `get_schema()` | agent | lists core classes and predicates so the agent prefers known ones |
 | `remember(triples, scope?)` | agent | write pipeline above. Returns one outcome per triple: `verified`, `open`, `superseded <id>`, `unchanged` (identical current fact already exists) or `quarantined <reason>` |
 | `recall(query, include_history?)` | agent | tiered retrieval |
-| `propose_pin(fact_id)` | agent | creates pending pin request |
+| `propose_pin(fact_id)` | agent | creates pending pin request. **Deferred**: ships together with a user-side approval command, so no tool exists without a way to act on it. |
 | `pin(fact_id)` | **user only** | sets tier=pinned. Rejected if it conflicts with axioms or existing pins. Unpinned facts it contradicts are retired into quarantine. |
 | `promote(fact_id)` | **user only** | moves a project fact to `global`. Validated against global facts first. A conflict goes to quarantine. |
 | `retire(fact_id)` / `unretire(fact_id)` | **user only** | reversible "no longer true". See "Forgetting". |
@@ -296,7 +296,7 @@ Findings during implementation:
 - `Gate.pin` is the public pin path (`Store.mark_pinned` is low-level). A pin is validated against the axioms and the pins it would bind alongside: a global pin against pins in every scope, a project pin against global plus its own project. A successful pin also retires every unpinned fact it contradicts (global pin: all scopes, project pin: its project) and adds a quarantine entry naming the pin, so no current fact contradicts a pin after any write or pin. Retired facts can be restored in review. Only facts sharing the pin's subject are re-checked, so cross-subject conflicts (inverse-functional, disjointness through another entity) still wait for a full `revalidate`.
 - Open facts do not supersede each other (decided). An unknown predicate may be multi-valued, so superseding would lose data. The Trust tiers table now says so.
 
-Not built yet: `revalidate`, `retire` / `unretire` / `purge`, `violated_axiom`, inverse-functional conflicts, neighborhood loading (currently loads all visible facts), MCP server (the review CLI exists).
+Not built yet: `revalidate`, `retire` / `unretire` / `purge`, `violated_axiom`, inverse-functional conflicts, neighborhood loading (currently loads all visible facts), `propose_pin` with its approval command (the review CLI and the MCP server exist).
 Cost: one HermiT run per triple (about 2 s), more on quarantine because of the axioms-only re-check.
 
 ### Benchmark and fuzz test
@@ -318,3 +318,14 @@ Cost: one HermiT run per triple (about 2 s), more on quarantine because of the a
 - `merge` adds an alias for the quarantined name to a listed candidate and re-runs the write. `new` re-runs it with that name accepted as a separate entity.
 - Closed stdin counts as quit, so a piped run can never loop forever.
 - Not built: `revalidate`, and the `audit_log` entries for retire and purge (those commands do not exist yet).
+
+### MCP server (built)
+
+`python -m ontomem.mcp_server` (stdio, FastMCP). Environment: `ONTOMEM_HOME` (default `~/.ontomem`, shared with the review CLI through `ontomem/home.py`) and `ONTOMEM_SCOPE`.
+
+- Registers exactly `get_schema`, `remember` and `recall`. A test lists the registered tools and fails if anything else appears, which guards the rule that pinning, resolving quarantine, retiring and purging are user actions only.
+- The tool logic lives in `ontomem/tools.py` (`MemoryTools`) as plain functions over a `Gate`. `mcp_server.py` is a thin registration layer whose docstrings are what the agent reads.
+- Input is validated at the boundary before anything is stored: triples must be objects with non-empty string `subject`, `predicate`, `object` and an optional string `evidence`; unknown keys are refused (so an agent cannot claim `tier: pinned`); scope must be `global` or `project:<name>`; `limit` is 1 to 100. A bad call returns an MCP error and stores nothing.
+- Default scope when `remember` or `recall` omit one: `ONTOMEM_SCOPE`, else `project:<name of the git root of the working directory>`, else `global`.
+- `recall(query)` retrieval: entities whose name or alias is wholly mentioned in the query, or is a partial name the query contains ("Markus" for "Markus Modzelewski"), are the entry points. Facts touching them come first, then facts touching entities one link away (one hop, no further). Within each group: pinned, verified, open, then project facts before global ones, then oldest first. A project fact is listed next to the global fact on the same subject and predicate, never instead of it. An empty query lists everything visible. `include_history` adds superseded and retired facts with `current: false`.
+- Checked once over real stdio with an MCP client: tool list, remember, recall, and a `tier` claim refused with an error.

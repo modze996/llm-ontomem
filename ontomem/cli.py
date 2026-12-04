@@ -1,12 +1,9 @@
 """`python -m ontomem review`: a thin wrapper that wires run_review to the terminal."""
 
 import argparse
-from pathlib import Path
 
-from ontomem.gate import Gate
-from ontomem.ontology import build_core
+from ontomem.home import open_gate
 from ontomem.review import run_review
-from ontomem.store import Store
 
 
 def ask(prompt: str) -> str:
@@ -24,10 +21,5 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--scope", help="only review items of this scope, e.g. global or project:foo")
     args = parser.parse_args(argv)
 
-    home = Path(args.home).expanduser()
-    home.mkdir(parents=True, exist_ok=True)
-    ontology = home / "core.owl"
-    if not ontology.exists():
-        build_core(ontology)
-    run_review(Gate(Store(home / "mem.db"), str(ontology)), ask, print, args.scope)
+    run_review(open_gate(args.home), ask, print, args.scope)
     return 0

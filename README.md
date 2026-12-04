@@ -4,7 +4,7 @@ A fact memory for LLM agents. Facts are stored as triples (subject, predicate, o
 
 The memory is meant to stay open as well. A predicate the ontology does not cover is still stored, labelled `open` instead of `verified`, so the reader can tell what was checked and what was not.
 
-Status: working prototype. The write gate, the SQLite store and the review CLI are built and tested. The MCP server is not built yet.
+Status: working prototype. The write gate, the SQLite store and the review CLI are built and tested. An MCP server lets an agent use the memory.
 
 ## How a write is handled
 
@@ -81,6 +81,25 @@ for f in store.recall():
 
 Every fact lives in `global` or in `project:<name>`. A project write is checked against global pins and that project's own facts, so two projects can disagree on a value. A global pin binds every project. `recall(scope)` returns that scope plus global.
 
+### Using it from an agent (MCP)
+
+The server speaks MCP over stdio and exposes three tools: `get_schema`, `remember` and `recall`. It has no tool for pinning, resolving quarantine or deleting. Those stay with you, so an agent cannot declare its own claims true. Triples that try to set a tier are refused.
+
+```json
+{
+  "mcpServers": {
+    "ontomem": {
+      "command": "/path/to/llm-ontomem/.venv/bin/python",
+      "args": ["-m", "ontomem.mcp_server"],
+      "cwd": "/path/to/llm-ontomem",
+      "env": { "ONTOMEM_HOME": "~/.ontomem" }
+    }
+  }
+}
+```
+
+Writes that name no scope go to the project named after the git root of the working directory, or to `global` outside a repository. Set `ONTOMEM_SCOPE` to override that. `recall` takes a query, finds the entities it names, and returns their facts plus the facts of entities one link away. Pinned facts come first, then verified, then open.
+
 ### Reviewing quarantine
 
 ```
@@ -115,15 +134,18 @@ ontomem/
   ontology.py   starter core ontology
   review.py     interactive quarantine review loop
   cli.py        the `review` command
+  tools.py      the agent-facing tools, with input validation
+  mcp_server.py MCP registration of get_schema, remember and recall
+  home.py       opens the memory folder (mem.db and core.owl)
 tests/
-  test_gate.py, test_review.py, test_invariant.py
+  test_gate.py, test_review.py, test_tools.py, test_mcp_server.py, test_invariant.py
   benchmark/    fixed case set and runner
 docs/DESIGN.md  design, decisions and prototype status
 ```
 
 ## Design and open work
 
-`docs/DESIGN.md` records the design decisions, the findings made while building, and what is still missing: the MCP server, `revalidate`, `retire` and `purge`, inverse-functional conflicts, and loading only the relevant neighborhood of facts instead of every visible fact.
+`docs/DESIGN.md` records the design decisions, the findings made while building, and what is still missing: `propose_pin` with a way for you to approve it, `revalidate`, `retire` and `purge`, inverse-functional conflicts, and loading only the relevant neighborhood of facts instead of every visible fact.
 
 ## License
 
